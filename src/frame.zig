@@ -88,7 +88,7 @@ pub fn uncompress(allocator: std.mem.Allocator, bytes: []const u8) UncompressErr
 
     while (slice.len > 0) {
         if (slice.len < 4) break;
-        const chunk_type: ChunkType = @fromBackingInt(@intCast(slice[0]));
+        const chunk_type: ChunkType = @fromBackingInt(slice[0]);
 
         const frame_size: usize = @intCast(std.mem.readInt(u24, slice[1..4], .little));
         const frame = slice[4 .. 4 + frame_size];
