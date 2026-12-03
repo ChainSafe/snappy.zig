@@ -12,6 +12,7 @@ const ChunkType = enum(u8) {
     uncompressed = 0x01,
     padding = 0xfe,
     skippable = 0x80,
+    _,
 };
 
 /// "sNaPpY" identifier payload.
@@ -27,6 +28,7 @@ pub const UncompressError = error{
     BadIdentifier,
     BadChecksum,
     IllegalChunkLength,
+    UnsupportedChunkType,
 } || snappy.Error || std.mem.Allocator.Error;
 
 pub const CompressError = std.mem.Allocator.Error || snappy.Error;
@@ -75,9 +77,8 @@ pub fn compress(allocator: std.mem.Allocator, bytes: []const u8) CompressError![
 ///
 /// Caller owns the returned memory.
 pub fn uncompress(allocator: std.mem.Allocator, bytes: []const u8) UncompressError!?[]const u8 {
-    std.debug.assert(bytes.len > IDENTIFIER_FRAME.len);
     // Start of stream always starts with the `IDENTIFIER_FRAME`.
-    if (!std.mem.eql(u8, bytes[0..IDENTIFIER_FRAME.len], &IDENTIFIER_FRAME)) {
+    if (!std.mem.startsWith(u8, bytes, &IDENTIFIER_FRAME)) {
         return UncompressError.BadIdentifier;
     }
 
@@ -87,15 +88,17 @@ pub fn uncompress(allocator: std.mem.Allocator, bytes: []const u8) UncompressErr
     errdefer out.deinit(allocator);
 
     while (slice.len > 0) {
-        if (slice.len < 4) break;
+        if (slice.len < 4) return UncompressError.IllegalChunkLength;
         const chunk_type: ChunkType = @fromBackingInt(slice[0]);
 
-        const frame_size: usize = @intCast(std.mem.readInt(u24, slice[1..4], .little));
+        const frame_size: usize = std.mem.readInt(u24, slice[1..4], .little);
+        if (frame_size > slice.len - 4) return UncompressError.IllegalChunkLength;
         const frame = slice[4 .. 4 + frame_size];
         slice = slice[4 + frame_size ..];
 
         switch (chunk_type) {
             .compressed => {
+                if (frame.len < 4) return UncompressError.IllegalChunkLength;
                 const checksum = frame[0..4];
                 const compressed = frame[4..];
                 var uncompressed: [UNCOMPRESSED_CHUNK_SIZE_LIMIT]u8 = undefined;
@@ -105,6 +108,7 @@ pub fn uncompress(allocator: std.mem.Allocator, bytes: []const u8) UncompressErr
                 try out.appendSlice(allocator, uncompressed[0..uncompressed_len]);
             },
             .uncompressed => {
+                if (frame.len < 4) return UncompressError.IllegalChunkLength;
                 const checksum = frame[0..4];
                 const uncompressed = frame[4..];
 
@@ -121,6 +125,8 @@ pub fn uncompress(allocator: std.mem.Allocator, bytes: []const u8) UncompressErr
             // it has the right length and contents.
             .identifier,
             => continue,
+            // Reserved unskippable chunks (0x02-0x7f) must be rejected; reserved skippable chunks (0x80-0xfd) are ignored.
+            _ => if (@backingInt(chunk_type) < @backingInt(ChunkType.skippable)) return UncompressError.UnsupportedChunkType,
         }
     }
 
@@ -142,3 +148,22 @@ test "snappy crc - sanity" {
 
 const snappy = @import("./raw.zig");
 const std = @import("std");
+
+test "uncompress - malformed streams return errors" {
+    const allocator = std.testing.allocator;
+    const id = IDENTIFIER_FRAME;
+    const cases = .{
+        .{ "", UncompressError.BadIdentifier },
+        .{ id[0..5], UncompressError.BadIdentifier },
+        .{ &(id ++ [_]u8{ 0x00, 0x00 }), UncompressError.IllegalChunkLength },
+        .{ &(id ++ [_]u8{ 0x00, 0xff, 0x00, 0x00 }), UncompressError.IllegalChunkLength },
+        .{ &(id ++ [_]u8{ 0x00, 0x02, 0x00, 0x00, 0x00, 0x00 }), UncompressError.IllegalChunkLength },
+        .{ &(id ++ [_]u8{ 0x01, 0x02, 0x00, 0x00, 0x00, 0x00 }), UncompressError.IllegalChunkLength },
+        .{ &(id ++ [_]u8{ 0x02, 0x00, 0x00, 0x00 }), UncompressError.UnsupportedChunkType },
+    };
+    inline for (cases) |case| {
+        try std.testing.expectError(case[1], uncompress(allocator, case[0]));
+    }
+    try std.testing.expectEqual(null, try uncompress(allocator, &id));
+    try std.testing.expectEqual(null, try uncompress(allocator, &(id ++ [_]u8{ 0x81, 0x00, 0x00, 0x00 })));
+}
