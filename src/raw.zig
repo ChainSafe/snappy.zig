@@ -1,16 +1,48 @@
-const c = @import("snappy_c");
+const Status = enum(c_uint) {
+    ok = 0,
+    invalid_input = 1,
+    buffer_too_small = 2,
+    _,
+};
+
+extern fn snappy_compress(
+    input: [*]const u8,
+    input_length: usize,
+    compressed: [*]u8,
+    compressed_length: *usize,
+) Status;
+
+extern fn snappy_uncompress(
+    compressed: [*]const u8,
+    compressed_length: usize,
+    uncompressed: [*]u8,
+    uncompressed_length: *usize,
+) Status;
+
+extern fn snappy_max_compressed_length(source_length: usize) usize;
+
+extern fn snappy_uncompressed_length(
+    compressed: [*]const u8,
+    compressed_length: usize,
+    result: *usize,
+) Status;
+
+extern fn snappy_validate_compressed_buffer(
+    compressed: [*]const u8,
+    compressed_length: usize,
+) Status;
 
 pub const Error = error{
     invalid_input,
     buffer_too_small,
 };
 
-fn check(result: c_uint) Error!void {
+fn check(result: Status) Error!void {
     switch (result) {
-        0 => {},
-        1 => return Error.invalid_input,
-        2 => return Error.buffer_too_small,
-        else => unreachable,
+        .ok => {},
+        .invalid_input => return Error.invalid_input,
+        .buffer_too_small => return Error.buffer_too_small,
+        _ => unreachable,
     }
 }
 
@@ -23,7 +55,7 @@ fn check(result: c_uint) Error!void {
 /// the true length of the compressed output is returned.
 pub fn compress(input: []const u8, compressed: []u8) Error!usize {
     var compressed_length = compressed.len;
-    try check(c.snappy_compress(
+    try check(snappy_compress(
         input.ptr,
         input.len,
         compressed.ptr,
@@ -46,7 +78,7 @@ pub fn compress(input: []const u8, compressed: []u8) Error!usize {
 /// the true length of the decompressed output is returned.
 pub fn uncompress(compressed: []const u8, uncompressed: []u8) Error!usize {
     var uncompressed_length = uncompressed.len;
-    try check(c.snappy_uncompress(
+    try check(snappy_uncompress(
         compressed.ptr,
         compressed.len,
         uncompressed.ptr,
@@ -58,7 +90,7 @@ pub fn uncompress(compressed: []const u8, uncompressed: []u8) Error!usize {
 /// Returns the maximal size of the compressed representation of
 /// input data that is `source_length` bytes in length.
 pub fn maxCompressedLength(source_length: usize) usize {
-    return c.snappy_max_compressed_length(source_length);
+    return snappy_max_compressed_length(source_length);
 }
 
 /// REQUIRES: `compressed` was produced by `compress()`
@@ -70,7 +102,7 @@ pub fn maxCompressedLength(source_length: usize) usize {
 /// This operation takes O(1) time.
 pub fn uncompressedLength(compressed: []const u8) Error!usize {
     var uncompressed_length: usize = 0;
-    try check(c.snappy_uncompressed_length(
+    try check(snappy_uncompressed_length(
         compressed.ptr,
         compressed.len,
         &uncompressed_length,
@@ -85,7 +117,7 @@ pub fn uncompressedLength(compressed: []const u8) Error!usize {
 /// Takes time proportional to `compressed.len`, but is usually at least a
 /// factor of four faster than actual decompression.
 pub fn validateCompressedBuffer(compressed: []const u8) Error!void {
-    try check(c.snappy_validate_compressed_buffer(
+    try check(snappy_validate_compressed_buffer(
         compressed.ptr,
         compressed.len,
     ));
